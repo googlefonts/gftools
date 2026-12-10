@@ -54,15 +54,20 @@ class BuildSTAT(OperationBase):
                 + " with "
                 + self.__class__.__name__
             )
+            # The implicit files can include the stamps of the postprocess
+            # steps that this step waits for. A stamp is not a font, so it
+            # must not go to gftools-gen-stat.
+            stamps = [t.path for t in self.implicit if t.type == "stamp"]
             all_vfs = list(
-                set(self.dependencies) | set([t.path for t in self.implicit])
+                set(self.dependencies)
+                | set([t.path for t in self.implicit if t.type != "stamp"])
             )
             writer.build(
                 self.stamppath,
                 "buildSTAT-postprocess",
                 all_vfs,
                 variables={"stamp": stamp, **self.variables},
-                implicit=all_vfs,
+                implicit=all_vfs + stamps,
             )
         else:
             tempdir = TemporaryDirectory().name

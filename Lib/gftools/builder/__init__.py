@@ -273,7 +273,7 @@ class GFBuilder:
                         # The target is the stamp file
                         # The source is the terminal binary
                         # The implicit files are any previous stamp files
-                        binary = File(step.stamppath)
+                        binary = File(step.stamppath, type="stamp")
                         self.graph.add_node(binary)
                         step._sources = last_operation.targets
                         parents = list(self.graph.predecessors(current))
@@ -328,26 +328,112 @@ class GFBuilder:
                     # )
                     current = binary
 
+    def wait_for_postprocesses(self):
+        """Make each step wait for the postprocess steps that change its files.
+
+        A postprocess step changes fonts in place, and its only ninja output
+        is a stamp file. Ninja cannot tell from a font that the step has run,
+        so each step that must come after it gets the stamp as an implicit
+        dependency. There are two such kinds of step:
+
+        - A step that reads a font, for example to compress it, waits for
+          each postprocess step that changes the font. If it does not, it
+          can read the font before the font is finished.
+        - Two postprocess steps that change the same font do not run at the
+          same time. If they do, each one writes the font without the change
+          of the other one.
+
+        A postprocess step changes the font that its recipe makes, the fonts
+        in its ``needs``, and the other targets that its arguments name. Thus
+        buildStat, which the googlefonts recipe provider puts in the recipe
+        of one variable font only, is a postprocess step of each variable
+        font of the family.
+        """
+        # The files that each step needs and the files that it makes. The
+        # file that a postprocess step makes is its stamp.
+        inputs, outputs, first_input = {}, defaultdict(list), {}
+        for source, target, operation in self.graph.edges(data="operation"):
+            if operation is None:
+                continue
+            first_input[operation] = source
+            outputs[operation].append(target)
+            needs = operation.original.get("needs", [])
+            files = [source, *operation._sources, *needs, *operation.implicit]
+            inputs.setdefault(operation, set()).update(file.path for file in files)
+
+        # A path in this graph from one file to another file means that the
+        # second file is made after the first one.
+        order = nx.DiGraph()
+        for operation, paths in inputs.items():
+            for output in outputs[operation]:
+                order.add_node(output.path)
+                order.add_edges_from((path, output.path) for path in paths)
+
+        def is_before(first, second):
+            """Does the step `second` need a file that the step `first` makes?"""
+            return any(
+                nx.has_path(order, made.path, needed.path)
+                for made in outputs[first]
+                for needed in outputs[second]
+            )
+
+        def wait(operation, postprocess):
+            """Make the step wait for the stamp of the postprocess step."""
+            stamp = outputs[postprocess][0]
+            if stamp not in operation.implicit:
+                operation.implicit.append(stamp)
+            order.add_edges_from(
+                (stamp.path, output.path) for output in outputs[operation]
+            )
+
+        postprocesses = [operation for operation in inputs if operation.postprocess]
+        owner = {outputs[operation][0]: operation for operation in postprocesses}
+        stamps = {stamp.path for stamp in owner}
+        # The fonts that each postprocess step changes.
+        changes = {operation: inputs[operation] - stamps for operation in postprocesses}
+
+        # A step that reads a font waits for the postprocess steps that change
+        # the font. It cannot wait for a postprocess step that needs its
+        # output: that step comes later, and ninja would find a cycle.
+        for operation in inputs:
+            if operation.postprocess:
+                continue
+            for postprocess in postprocesses:
+                if inputs[operation] & changes[postprocess] and not is_before(
+                    operation, postprocess
+                ):
+                    wait(operation, postprocess)
+
+        def place(postprocess):
+            """The number of postprocess steps before this one in its recipe."""
+            count = 0
+            while first_input[postprocess] in owner:
+                postprocess = owner[first_input[postprocess]]
+                count += 1
+            return count
+
+        # The postprocess steps that change the same font run one at a time.
+        # The steps of one recipe are in the order of the recipe. A step that
+        # changes more than one font is at the same place in the recipe of
+        # each of these fonts, before the step that is already there. Thus
+        # buildStat, the first postprocess step of the font that has it, is
+        # the first postprocess step of the other fonts too.
+        ranked = sorted(
+            postprocesses, key=lambda step: (place(step), len(changes[step]) == 1)
+        )
+        for index, later in enumerate(ranked):
+            for earlier in ranked[:index]:
+                if not changes[earlier] & changes[later]:
+                    continue
+                # Do nothing if the two steps are in an order already.
+                if is_before(earlier, later) or is_before(later, earlier):
+                    continue
+                wait(later, earlier)
+
     # Finally we walk the graph. We do another validation pass to make
     # sure that the operations make sense, and then we emit the ninja rules.
     def walk_graph(self):
-        # A step which consumes a file that other steps postprocess in
-        # place must wait for those postprocesses to finish: their stamp
-        # files become implicit dependencies of the consuming step.
-        for node in self.graph.nodes:
-            stamps, consumers = [], []
-            for successor in self.graph.successors(node):
-                operation = self.graph[node][successor].get("operation")
-                if operation is None:
-                    continue
-                if operation.postprocess:
-                    stamps.append(successor)
-                else:
-                    consumers.append(operation)
-            for operation in consumers:
-                for stamp in stamps:
-                    if stamp not in operation.implicit:
-                        operation.implicit.add(stamp)
+        self.wait_for_postprocesses()
 
         actions = defaultdict(list)
         final_targets = []
