@@ -761,7 +761,8 @@ def test_buildstat_after_a_postprocess_gets_fonts_only(tmp_path, monkeypatch):
     }
     ninja_file = _write_ninja(tmp_path, monkeypatch, {"recipe": recipe})
     commands = _ninja(ninja_file, "-t", "commands").splitlines()
-    (gen_stat,) = [c for c in commands if c.startswith("gftools-gen-stat")]
+    # On Windows the command starts with "cmd /c".
+    (gen_stat,) = [c for c in commands if "gftools-gen-stat" in c]
     fonts = gen_stat.split(" -- ")[1].split(" && ")[0]
     assert fonts.strip() == "Roman.ttf"
     # It still waits for the postprocess step before it.
