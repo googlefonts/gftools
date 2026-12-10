@@ -26,7 +26,7 @@ class OperationBase:
     original: dict = field(default_factory=dict)
     _targets: set = field(default_factory=set)  # [File]
     _sources: set = field(default_factory=set)  # [File]
-    implicit: set = field(default_factory=set)
+    implicit: list = field(default_factory=list)  # [File]
 
     in_place = False
     description = "A badly described rule"

@@ -3,6 +3,7 @@ import pytest
 import shutil
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from gftools.builder import GFBuilder
@@ -610,3 +611,160 @@ def test_fontc_glyphs_master_with_fewer_axis_values(
     )
     recipe = _static_recipe(tmp_path, monkeypatch, "MyFont.glyphs", text)
     assert _how_instances_are_built(recipe) == {"MyFont-Regular.ttf": built}
+
+
+def _write_ninja(tmp_path, monkeypatch, config):
+    """Write the ninja file of a config in tmp_path, and return its name. The
+    fonts are not built."""
+    monkeypatch.chdir(tmp_path)
+    builder = GFBuilder(config)
+    builder.config_to_objects()
+    builder.build_graph()
+    builder.walk_graph()
+    return builder.ninja_file_name
+
+
+def _ninja(ninja_file, *arguments):
+    """Run a ninja tool on a ninja file, and return what it prints."""
+    result = subprocess.run(
+        [sys.executable, "-m", "ninja", "-f", ninja_file, *arguments],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+def _needed_for(ninja_file, *targets):
+    """Return each file that ninja must have before it can make the targets.
+    With no target, this is each file of the build."""
+    output = _ninja(ninja_file, "-t", "inputs", *targets)
+    # Some versions of ninja put quotes around a name with special characters.
+    return {line.strip("'") for line in output.splitlines()}
+
+
+def _stamps(files, operation):
+    """Return the stamp files of the postprocess steps of one operation."""
+    return {file for file in files if file.endswith(f".{operation}stamp")}
+
+
+def _all_stamps(ninja_file, operation):
+    """Return the stamp file of each postprocess step of one operation."""
+    targets = _ninja(ninja_file, "-t", "targets", "all").splitlines()
+    return _stamps({target.rsplit(": ", 1)[0] for target in targets}, operation)
+
+
+def _family_recipe():
+    # The recipe that the googlefonts recipe provider makes for a family of
+    # two variable fonts: buildStat is in the recipe of the last font only,
+    # and it changes the two fonts. Each font also has its own postprocess
+    # step, and a webfont is made from each font.
+    add_table = {"postprocess": "exec", "exe": "add-table", "args": "$in"}
+    return {
+        "Roman.ttf": [
+            {"source": "Roman.designspace"},
+            {"operation": "buildVariable"},
+            dict(add_table),
+        ],
+        "Italic.ttf": [
+            {"source": "Italic.designspace"},
+            {"operation": "buildVariable"},
+            {"postprocess": "buildStat", "needs": ["Roman.ttf"]},
+            dict(add_table),
+        ],
+        "Roman.woff2": [{"source": "Roman.ttf"}, {"operation": "compress"}],
+        "Italic.woff2": [{"source": "Italic.ttf"}, {"operation": "compress"}],
+    }
+
+
+@pytest.mark.parametrize("font", ["Roman", "Italic"])
+def test_reader_waits_for_each_postprocess_of_its_font(tmp_path, monkeypatch, font):
+    # A postprocess step changes a font in place. A step that reads the font
+    # must wait for each postprocess step that changes it: each step in the
+    # recipe of the font, and a step in the recipe of a different font
+    # (buildStat here). If it does not wait, the webfont can get a font with
+    # no STAT table.
+    ninja_file = _write_ninja(tmp_path, monkeypatch, {"recipe": _family_recipe()})
+    needed = _needed_for(ninja_file, f"{font}.woff2")
+    assert len(_stamps(needed, "buildStat")) == 1
+    assert len(_stamps(needed, "exec")) == 1
+
+
+def test_postprocesses_of_one_font_do_not_run_together(tmp_path, monkeypatch):
+    # buildStat is in the recipe of the Italic, but it also writes the Roman.
+    # The postprocess step of the Roman must not run at the same time: each
+    # step would write the font without the change of the other step. It runs
+    # after buildStat, as the same step in the recipe of the Italic does.
+    ninja_file = _write_ninja(tmp_path, monkeypatch, {"recipe": _family_recipe()})
+    (roman_step,) = _stamps(_needed_for(ninja_file, "Roman.woff2"), "exec")
+    assert len(_stamps(_needed_for(ninja_file, roman_step), "buildStat")) == 1
+
+
+def test_googlefonts_webfonts_wait_for_stat(tmp_path, monkeypatch):
+    # The googlefonts recipe provider adds buildStat to one variable font
+    # only. The webfont of each variable font must wait for it.
+    source = (
+        '{\n.formatVersion = 3;\nfamilyName = "My Font";\n'
+        "axes = (\n{\nname = Weight;\ntag = wght;\n}\n);\n"
+        "fontMaster = (\n{\naxesValues = (\n100\n);\nid = m01;\nname = Thin;\n},\n"
+        "{\naxesValues = (\n900\n);\nid = m02;\nname = Black;\n}\n);\n"
+        "glyphs = (\n);\nunitsPerEm = 1000;\nversionMajor = 1;\nversionMinor = 0;\n}\n"
+    )
+    (tmp_path / "MyFont.glyphs").write_text(source)
+    (tmp_path / "MyFont-Italic.glyphs").write_text(source)
+    config = {
+        "sources": ["MyFont.glyphs", "MyFont-Italic.glyphs"],
+        "buildStatic": False,
+        "buildWebfont": True,
+    }
+    ninja_file = _write_ninja(tmp_path, monkeypatch, config)
+    for webfont in ["MyFont[wght].woff2", "MyFont-Italic[wght].woff2"]:
+        needed = _needed_for(ninja_file, f"../fonts/webfonts/{webfont}")
+        assert len(_stamps(needed, "buildStat")) == 1, webfont
+
+
+def test_postprocess_after_its_reader_makes_no_cycle(tmp_path, monkeypatch):
+    # The postprocess step of the child font names its parent font, so the
+    # builder takes it that the step can change the parent. The step that
+    # makes the child from the parent cannot wait for it: the postprocess
+    # step needs the child. Ninja must not find a dependency cycle.
+    recipe = {
+        "Parent.ttf": [
+            {"source": "Parent.designspace"},
+            {"operation": "buildVariable"},
+            {"postprocess": "exec", "exe": "add-table", "args": "$in"},
+        ],
+        "Child.ttf": [
+            {"source": "Parent.ttf"},
+            {"operation": "fix"},
+            {"postprocess": "exec", "exe": "copy-table", "args": "Parent.ttf $in"},
+        ],
+    }
+    (tmp_path / "Parent.designspace").touch()
+    ninja_file = _write_ninja(tmp_path, monkeypatch, {"recipe": recipe})
+    # A dry run fails if the build has a dependency cycle.
+    _ninja(ninja_file, "-n")
+    # The child is made from the finished parent.
+    assert len(_stamps(_needed_for(ninja_file, "Child.ttf"), "exec")) == 1
+
+
+def test_buildstat_after_a_postprocess_gets_fonts_only(tmp_path, monkeypatch):
+    # buildStat must give gftools-gen-stat the fonts, and not the stamp file
+    # of a postprocess step that it waits for.
+    recipe = {
+        "Roman.ttf": [
+            {"source": "Roman.designspace"},
+            {"operation": "buildVariable"},
+            {"postprocess": "exec", "exe": "add-table", "args": "$in"},
+            {"postprocess": "buildStat"},
+        ],
+    }
+    ninja_file = _write_ninja(tmp_path, monkeypatch, {"recipe": recipe})
+    commands = _ninja(ninja_file, "-t", "commands").splitlines()
+    # On Windows the command starts with "cmd /c".
+    (gen_stat,) = [c for c in commands if "gftools-gen-stat" in c]
+    fonts = gen_stat.split(" -- ")[1].split(" && ")[0]
+    assert fonts.strip() == "Roman.ttf"
+    # It still waits for the postprocess step before it.
+    (stamp,) = _all_stamps(ninja_file, "buildStat")
+    assert len(_stamps(_needed_for(ninja_file, stamp), "exec")) == 1

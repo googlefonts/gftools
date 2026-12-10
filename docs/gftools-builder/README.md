@@ -471,6 +471,21 @@ and (b) uses `postprocess` instead of `operation` to declare that the
 input file and output file are the same. The builder will then ensure
 that the operation is only called when both variable fonts are built.
 
+Because a postprocess step changes its fonts in place, the builder also
+ensures that nothing reads a font before its postprocess steps have run.
+A postprocess step is taken to change the font of its own recipe, the
+fonts in its `needs`, and any other target that its arguments name. So:
+
+- A step that reads a font waits for each postprocess step that changes
+  the font. Here, the webfont of `Texturina[opsz,wght].ttf` waits for
+  `buildStat`, although `buildStat` is in the recipe of the Italic.
+- Postprocess steps that change the same font run one at a time. The
+  steps of one recipe run in the order of the recipe. A step that changes
+  more than one font has the same place in the order of each of these
+  fonts as it has in its own recipe. Here, `buildStat` is the first
+  postprocess step of the Italic, so it is also the first postprocess
+  step of the Roman.
+
 ### Creating your own recipe provider
 
 If you have multiple families you want to build in the same way, or if
