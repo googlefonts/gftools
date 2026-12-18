@@ -43,14 +43,15 @@ def build_instances(ds):
         instances.append(inst)
 
     if italic_axis:
+        italic_coord = italic_axis.map_forward(
+            italic_axis.maximum if italic_axis.tag == "ital" else italic_axis.minimum
+        )
         italics = deepcopy(instances)
         for inst in italics:
             inst.styleName = f"{inst.styleName} Italic".replace(
                 "Regular Italic", "Italic"
             )
-            inst.location[italic_axis.tag] = italic_axis.map_forward(
-                italic_axis.minimum
-            )
+            inst.location[italic_axis.tag] = italic_coord
         instances += italics
     return instances
 
