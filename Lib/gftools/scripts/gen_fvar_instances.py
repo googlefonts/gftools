@@ -4,6 +4,23 @@ import argparse
 import yaml
 import os
 
+# The flag of an fvar axis that applications must not show to the user.
+HIDDEN_AXIS = 0x0001
+# The characters that a PostScript name cannot have.
+PS_NAME_FORBIDDEN = set("[](){}<>/%")
+
+
+def postscript_name(family_name, instance_name):
+    """Return the PostScript name of an instance, for example
+    "MyFamily-BoldItalic". gftools-fix-font gives the same name to the
+    instances that it makes."""
+    name = f"{family_name}-{instance_name}"
+    return "".join(
+        char
+        for char in name
+        if 33 <= ord(char) <= 126 and char not in PS_NAME_FORBIDDEN
+    )
+
 
 def gen_fvar_instances(font, instances):
     if "fvar" not in font:
@@ -12,23 +29,25 @@ def gen_fvar_instances(font, instances):
     # rm old instances
     font["fvar"].instances = []
 
-    font_axes = {
-        a.axisTag: (a.minValue, a.defaultValue, a.maxValue) for a in font["fvar"].axes
-    }
     default_coordinates = {a.axisTag: a.defaultValue for a in font["fvar"].axes}
     nametable = font["name"]
+    family_name = nametable.getBestFamilyName()
     for inst in instances:
         inst_coords = {}
-        for axis in font_axes:
-            if axis in inst["coordinates"]:
-                inst_coords[axis] = inst["coordinates"][axis]
-            else:
+        for axis in font["fvar"].axes:
+            tag = axis.axisTag
+            if tag in inst["coordinates"]:
+                inst_coords[tag] = inst["coordinates"][tag]
+                continue
+            # A hidden axis is not for the user to set, so its default value
+            # needs no warning.
+            if not axis.flags & HIDDEN_AXIS:
                 print(
                     "Warning: Instance '{}' is missing axis '{}', using default value.".format(
-                        inst["name"], axis
+                        inst["name"], tag
                     )
                 )
-                inst_coords[axis] = font_axes[axis][1]  # default value
+            inst_coords[tag] = axis.defaultValue
 
         new_instance = NamedInstance()
         subfamilyNameID = nametable.findMultilingualName(
@@ -43,6 +62,14 @@ def gen_fvar_instances(font, instances):
             new_instance.subfamilyNameID = nametable.addMultilingualName(
                 {"en": inst["name"]}, windows=True, mac=False, minNameID=256
             )
+        # minNameID keeps the name out of the IDs below 256. Name ID 6 is
+        # correct only for an instance at the default location.
+        new_instance.postscriptNameID = nametable.addMultilingualName(
+            {"en": postscript_name(family_name, inst["name"])},
+            windows=True,
+            mac=False,
+            minNameID=256,
+        )
         new_instance.coordinates = inst_coords
         font["fvar"].instances.append(new_instance)
 
@@ -65,7 +92,6 @@ def main(args=None):
     for font in fonts:
         filename = os.path.basename(font.reader.file.name)
         gen_fvar_instances(font, config[filename])
-        font.save(font.reader.file.name)
 
     if args.inplace:
         for font in fonts:
