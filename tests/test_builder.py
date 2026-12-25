@@ -1,5 +1,7 @@
 import tempfile
+import glyphsLib
 import pytest
+from fontTools.ttLib import TTFont
 import shutil
 import os
 import subprocess
@@ -768,3 +770,27 @@ def test_buildstat_after_a_postprocess_gets_fonts_only(tmp_path, monkeypatch):
     # It still waits for the postprocess step before it.
     (stamp,) = _all_stamps(ninja_file, "buildStat")
     assert len(_stamps(_needed_for(ninja_file, stamp), "exec")) == 1
+
+
+def test_designspace_instances_without_filename(tmp_path):
+    """A designspace instance does not need a filename"""
+    glyphs = os.path.join(TEST_DIR, "basic_family_glyphs_0", "TestFamily.glyphs")
+    font = glyphsLib.GSFont(glyphs)
+    designspace = glyphsLib.to_designspace(font)
+    for instance in designspace.instances:
+        instance.filename = None
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    for master in designspace.sources:
+        master.path = str(sources / master.filename)
+        master.font.save(master.path)
+    designspace.write(sources / "TestFamily.designspace")
+    (sources / "config.yaml").write_text(
+        "sources:\n  - TestFamily.designspace\nbuildVariable: false\nbuildOTF: false\n"
+    )
+    subprocess.run(["gftools", "builder", sources / "config.yaml"], check=True)
+
+    for style in ("Thin", "Regular", "Black"):
+        font = TTFont(tmp_path / "fonts" / "ttf" / f"TestFamily-{style}.ttf")
+        assert font["name"].getBestSubFamilyName() == style
+        assert (tmp_path / "fonts" / "webfonts" / f"TestFamily-{style}.woff2").exists()
