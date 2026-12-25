@@ -1,6 +1,6 @@
 from pathlib import Path
 from typing import List
-from gftools.builder.file import File
+from gftools.builder.file import File, instance_ufo_name
 from gftools.builder.operations import FontmakeOperationBase
 import glyphsLib
 import os
@@ -49,13 +49,8 @@ class InstantiateUFO(FontmakeOperationBase):
             return [File(self.original["target"])]
         instance = self.relevant_instance
         assert instance is not None
-        assert instance.filename is not None
         # if self.first_source.is_glyphs:
-        return [
-            File(
-                str(self.instance_dir / (os.path.basename(instance.filename) + ".json"))
-            )
-        ]
+        return [File(str(self.instance_dir / (instance_ufo_name(instance) + ".json")))]
         # return [ File(instance.filename) ]
 
     @property

@@ -11,6 +11,13 @@ from glyphsLib.builder import UFOBuilder
 from gftools.utils import open_ufo
 
 
+def instance_ufo_name(instance: InstanceDescriptor) -> str:
+    """The name fontmake gives the UFO it interpolates for an instance"""
+    if instance.filename:
+        return os.path.basename(instance.filename)
+    return f"{instance.familyName}-{instance.styleName}.ufo"
+
+
 @dataclass
 class File:
     path: str
@@ -140,6 +147,10 @@ class File:
             builder.to_designspace_instances()
             return builder._designspace.instances
         elif self.is_designspace:
+            for instance in self.designspace.instances:
+                # familyName is optional on an instance, but the builder needs it
+                if instance.familyName is None:
+                    instance.familyName = self.family_name
             return self.designspace.instances
         else:  # UFO
             return [InstanceDescriptor(filename=self.basename)]

@@ -11,7 +11,7 @@ import yaml
 from fontTools.designspaceLib import InstanceDescriptor, DiscreteAxisDescriptor
 from strictyaml import load, YAMLValidationError
 
-from gftools.builder.file import File
+from gftools.builder.file import File, instance_ufo_name
 from gftools.builder.recipeproviders import RecipeProviderBase
 from gftools.builder.schema import (
     GOOGLEFONTS_SCHEMA,
@@ -228,7 +228,11 @@ class GFBuilder(RecipeProviderBase):
             outdir = self.config["otDir"]
         elif extension == "woff2":
             outdir = self.config["woffDir"]
-        instancebase = os.path.splitext(os.path.basename(instance.filename))[0]
+        if instance.filename:
+            instancebase = os.path.splitext(os.path.basename(instance.filename))[0]
+        else:  # "filename" is optional in a designspace
+            name = f"{instance.familyName}-{instance.styleName}"
+            instancebase = name.replace(" ", "")
         if suffix:
             # This is horrible; insert the suffix at the end of the family
             # name, before the style name.
@@ -490,7 +494,7 @@ class GFBuilder(RecipeProviderBase):
                     "glyphData": self.config.get("glyphData"),
                     "target": os.path.join(
                         self._subset_tempdir.name,
-                        instance.filename + ".json",
+                        instance_ufo_name(instance) + ".json",
                     ),
                 }
             ]
