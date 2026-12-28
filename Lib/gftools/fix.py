@@ -375,6 +375,17 @@ def fix_nametable(ttFont) -> FixResult:
     return True, messages
 
 
+_PS_NAME_FORBIDDEN = set("[](){}<>/%")
+
+
+def _ps_name_part(text):
+    return "".join(
+        char
+        for char in text
+        if 33 <= ord(char) <= 126 and char not in _PS_NAME_FORBIDDEN
+    )
+
+
 def rename_font(font, new_name, aggressive=True):
     current_name = font_familyname(font)
     if not current_name:
@@ -382,8 +393,49 @@ def rename_font(font, new_name, aggressive=True):
             "Name table does not contain nameID 1 or nameID 16. "
             "This tool does not work on webfonts."
         )
+
+    instance_subfamilies = {}
+    orig_ps_records = {}
+    if "fvar" in font:
+        for instance in font["fvar"].instances:
+            ps_id = instance.postscriptNameID
+            if ps_id not in (6, 0xFFFF):
+                instance_subfamilies.setdefault(ps_id, instance.subfamilyNameID)
+        if instance_subfamilies:
+            for r in font["name"].names:
+                if r.nameID in instance_subfamilies:
+                    key = (r.nameID, r.platformID, r.platEncID, r.langID)
+                    orig_ps_records[key] = r.toUnicode()
+
     log.info("Updating font name records")
     build_name_table(font, family_name=new_name, aggressive=aggressive)
+
+    if orig_ps_records:
+        old_ps = _ps_name_part(current_name)
+        new_ps = _ps_name_part(new_name)
+        name_table = font["name"]
+        for r in list(name_table.names):
+            key = (r.nameID, r.platformID, r.platEncID, r.langID)
+            if key not in orig_ps_records:
+                continue
+            orig = orig_ps_records[key]
+            if old_ps and orig.startswith(old_ps):
+                updated = new_ps + orig[len(old_ps) :]
+            else:
+                subfamily_id = instance_subfamilies[r.nameID]
+                subfamily_rec = name_table.getName(
+                    subfamily_id, r.platformID, r.platEncID, r.langID
+                )
+                subfamily = (
+                    subfamily_rec.toUnicode()
+                    if subfamily_rec is not None
+                    else name_table.getDebugName(subfamily_id)
+                )
+                if subfamily:
+                    updated = f"{new_ps}-{_ps_name_part(subfamily)}"
+                else:
+                    updated = r.toUnicode()
+            name_table.setName(updated, r.nameID, r.platformID, r.platEncID, r.langID)
 
 
 def fix_filename(ttFont):
