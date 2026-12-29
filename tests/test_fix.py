@@ -254,6 +254,99 @@ def test_fix_colr_v0_font(font_path):
     assert "SVG " not in font
 
 
+def _make_colr_v0_otf(include_space=True, gid1_empty=False):
+    import io
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
+    from fontTools.colorLib.builder import buildCOLR, buildCPAL
+
+    fb = FontBuilder(1000, isTTF=False)
+    if gid1_empty:
+        glyph_order = [".notdef", "space", "A"]
+    elif include_space:
+        glyph_order = [".notdef", "A", "space"]
+    else:
+        glyph_order = [".notdef", "A", "B"]
+    fb.setupGlyphOrder(glyph_order)
+    cmap = {0x41: "A"}
+    if "space" in glyph_order:
+        cmap[0x20] = "space"
+    else:
+        cmap[0x42] = "B"
+    fb.setupCharacterMap(cmap)
+
+    charstrings = {}
+    for gname in glyph_order:
+        pen = T2CharStringPen(500, None)
+        if gname != "space":
+            pen.moveTo((0, 0))
+            pen.lineTo((100, 0))
+            pen.lineTo((100, 100))
+            pen.closePath()
+        charstrings[gname] = pen.getCharString()
+    fb.setupCFF(
+        psName="TestOTF-Regular",
+        fontInfo={"FullName": "Test OTF Regular", "FamilyName": "Test OTF"},
+        charStringsDict=charstrings,
+        privateDict={},
+    )
+    fb.setupHorizontalMetrics({g: (500, 0) for g in glyph_order})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Test OTF", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    fb.font["COLR"] = buildCOLR({"A": [("A", 0)]}, version=0)
+    fb.font["CPAL"] = buildCPAL([[(1.0, 0.0, 0.0, 1.0)]])
+
+    buf = io.BytesIO()
+    fb.font.save(buf)
+    buf.seek(0)
+    return TTFont(buf)
+
+
+@pytest.mark.parametrize(
+    "include_space,expected_gid1",
+    [
+        (True, "space"),
+        (False, ".null"),
+    ],
+)
+def test_fix_colr_v0_otf(include_space, expected_gid1):
+    import io
+    from fontTools.pens.areaPen import AreaPen
+    from gftools.fix import fix_colr_font
+
+    font = _make_colr_v0_otf(include_space=include_space)
+    orig_num_glyphs = font["maxp"].numGlyphs
+    assert "glyf" not in font
+
+    fix_colr_font(font)
+
+    buf = io.BytesIO()
+    font.save(buf)
+    buf.seek(0)
+    reloaded = TTFont(buf)
+    glyph_order = reloaded.getGlyphOrder()
+    assert glyph_order[1] == expected_gid1
+    if include_space:
+        assert reloaded["maxp"].numGlyphs == orig_num_glyphs
+    else:
+        assert reloaded["maxp"].numGlyphs == orig_num_glyphs + 1
+    glyph_set = reloaded.getGlyphSet()
+    pen = AreaPen(glyph_set)
+    glyph_set[glyph_order[1]].draw(pen)
+    assert pen.value == 0
+
+
+def test_fix_colr_v0_otf_already_empty_gid1():
+    from gftools.fix import fix_colr_font
+
+    font = _make_colr_v0_otf(include_space=True, gid1_empty=True)
+    _, messages = fix_colr_font(font)
+    assert messages == []
+    assert font.getGlyphOrder()[1] == "space"
+
+
 @pytest.fixture
 def colr_v1_font():
     return TTFont(os.path.join(TEST_DATA, "Nabla[EDPT,EHLT].subset.ttf"))

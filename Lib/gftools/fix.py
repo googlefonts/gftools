@@ -694,17 +694,43 @@ def drop_mac_names(ttfont, keep_ids=[]) -> FixResult:
     return ttfont, messages
 
 
+def _is_empty_glyph(ttfont, glyph_name, glyph_set=None) -> bool:
+    if "glyf" in ttfont:
+        return ttfont["glyf"][glyph_name].numberOfContours == 0
+    from fontTools.pens.boundsPen import BoundsPen
+
+    if glyph_set is None:
+        glyph_set = ttfont.getGlyphSet()
+    pen = BoundsPen(glyph_set)
+    glyph_set[glyph_name].draw(pen)
+    return pen.bounds is None
+
+
+def _reorder_cff_glyphs(ttfont, new_order):
+    top_dict = ttfont["CFF "].cff.topDictIndex[0]
+    charstrings = top_dict.CharStrings
+    charstrings.charStringsIndex.items = [charstrings[g] for g in new_order]
+    charstrings.charStrings = {g: i for i, g in enumerate(new_order)}
+    top_dict.charset = list(new_order)
+
+
 @fixes("com.google.fonts/check/empty_glyph_on_gid1_for_colrv0")
 def fix_colr_v0_gid1(ttfont) -> FixResult:
     assert "COLR" in ttfont and ttfont["COLR"].version == 0
     if ttfont["maxp"].numGlyphs < 2:
         return ttfont, []
-    glyph_names = ttfont.getGlyphOrder()
-    glyf_table = ttfont["glyf"]
-    second_glyph = glyph_names[1]
-    if glyf_table[second_glyph].numberOfContours == 0:
+    if "glyf" not in ttfont and (
+        "CFF " not in ttfont or hasattr(ttfont["CFF "].cff.topDictIndex[0], "ROS")
+    ):
         return ttfont, []
-    has_empty_glyphs = any(glyf_table[g].numberOfContours == 0 for g in glyph_names)
+    glyph_names = ttfont.getGlyphOrder()
+    glyph_set = None if "glyf" in ttfont else ttfont.getGlyphSet()
+    second_glyph = glyph_names[1]
+    if _is_empty_glyph(ttfont, second_glyph, glyph_set):
+        return ttfont, []
+    has_empty_glyphs = any(
+        _is_empty_glyph(ttfont, g, glyph_set) for g in glyph_names
+    )
     if has_empty_glyphs:
         return (
             _swap_empty_glyph_to_gid1(ttfont),
@@ -720,11 +746,11 @@ def fix_colr_v0_gid1(ttfont) -> FixResult:
 def _swap_empty_glyph_to_gid1(ttfont):
     from nanoemoji.reorder_glyphs import reorder_glyphs
 
-    glyf_table = ttfont["glyf"]
     ttfont.ensureDecompiled()
     glyph_order = ttfont.getGlyphOrder()
+    glyph_set = None if "glyf" in ttfont else ttfont.getGlyphSet()
     empty_glyph = next(
-        (g for g in glyph_order if glyf_table[g].numberOfContours == 0), None
+        (g for g in glyph_order if _is_empty_glyph(ttfont, g, glyph_set)), None
     )
     if empty_glyph is None:
         raise ValueError(
@@ -733,24 +759,21 @@ def _swap_empty_glyph_to_gid1(ttfont):
     new_order = list(glyph_order)
     new_order.remove(empty_glyph)
     new_order.insert(1, empty_glyph)
+    if "CFF " in ttfont:
+        _reorder_cff_glyphs(ttfont, new_order)
     reorder_glyphs(ttfont, new_order)
     return True
 
 
 def _add_empty_glyph_to_gid1(ttfont):
-    from nanoemoji.util import load_fully
-    from fontTools.ttLib.tables._g_l_y_f import Glyph
     from fontTools.ttLib.tables.otTables import NO_VARIATION_INDEX
 
-    ttfont = load_fully(ttfont)
+    ttfont.ensureDecompiled()
     glyph_order = ttfont.getGlyphOrder()
-    glyf_table = ttfont["glyf"]
     hmtx = ttfont["hmtx"]
 
-    empty_glyph = Glyph()
     empty_name = ".null" if ".null" not in glyph_order else "emptyglyph"
     assert empty_name not in glyph_order, f"{empty_name} already exists in font"
-    glyf_table.glyphs[empty_name] = empty_glyph
     hmtx.metrics[empty_name] = (0, 0)
     if "HVAR" in ttfont:
         hvar = ttfont["HVAR"].table
@@ -763,7 +786,27 @@ def _add_empty_glyph_to_gid1(ttfont):
 
     new_order = list(glyph_order)
     new_order.insert(1, empty_name)
-    ttfont.setGlyphOrder(new_order)
+    if "glyf" in ttfont:
+        from fontTools.ttLib.tables._g_l_y_f import Glyph
+
+        ttfont["glyf"].glyphs[empty_name] = Glyph()
+        ttfont.setGlyphOrder(new_order)
+    else:
+        from fontTools.pens.t2CharStringPen import T2CharStringPen
+        from nanoemoji.reorder_glyphs import reorder_glyphs
+
+        top_dict = ttfont["CFF "].cff.topDictIndex[0]
+        charstrings = top_dict.CharStrings
+        pen = T2CharStringPen(0, None)
+        empty_cs = pen.getCharString(private=getattr(top_dict, "Private", None))
+        charstrings_items = [charstrings[g] for g in glyph_order]
+        charstrings_items.insert(1, empty_cs)
+        charstrings.charStringsIndex.items = charstrings_items
+        charstrings.charStrings = {g: i for i, g in enumerate(new_order)}
+        top_dict.charset = list(new_order)
+        ttfont["maxp"].numGlyphs = len(new_order)
+        ttfont.setGlyphOrder(new_order)
+        reorder_glyphs(ttfont, new_order)
     return True
 
 
