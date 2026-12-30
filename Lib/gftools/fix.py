@@ -714,6 +714,21 @@ def _reorder_cff_glyphs(ttfont, new_order):
     top_dict.charset = list(new_order)
 
 
+def _add_advance_maps(ttfont):
+    """Give HVAR and VVAR an explicit advance map.
+
+    Without one the deltas are looked up by glyph ID, so they would end up on
+    the wrong glyphs once the glyph order changes.
+    """
+    from fontTools.ttLib.tables.otTables import VarIdxMap
+
+    for tag, attr in (("HVAR", "AdvWidthMap"), ("VVAR", "AdvHeightMap")):
+        if tag in ttfont and not getattr(ttfont[tag].table, attr):
+            var_idx_map = VarIdxMap()
+            var_idx_map.mapping = {g: i for i, g in enumerate(ttfont.getGlyphOrder())}
+            setattr(ttfont[tag].table, attr, var_idx_map)
+
+
 @fixes("com.google.fonts/check/empty_glyph_on_gid1_for_colrv0")
 def fix_colr_v0_gid1(ttfont) -> FixResult:
     assert "COLR" in ttfont and ttfont["COLR"].version == 0
@@ -728,9 +743,7 @@ def fix_colr_v0_gid1(ttfont) -> FixResult:
     second_glyph = glyph_names[1]
     if _is_empty_glyph(ttfont, second_glyph, glyph_set):
         return ttfont, []
-    has_empty_glyphs = any(
-        _is_empty_glyph(ttfont, g, glyph_set) for g in glyph_names
-    )
+    has_empty_glyphs = any(_is_empty_glyph(ttfont, g, glyph_set) for g in glyph_names)
     if has_empty_glyphs:
         return (
             _swap_empty_glyph_to_gid1(ttfont),
@@ -759,6 +772,7 @@ def _swap_empty_glyph_to_gid1(ttfont):
     new_order = list(glyph_order)
     new_order.remove(empty_glyph)
     new_order.insert(1, empty_glyph)
+    _add_advance_maps(ttfont)
     if "CFF " in ttfont:
         _reorder_cff_glyphs(ttfont, new_order)
     reorder_glyphs(ttfont, new_order)
@@ -775,14 +789,19 @@ def _add_empty_glyph_to_gid1(ttfont):
     empty_name = ".null" if ".null" not in glyph_order else "emptyglyph"
     assert empty_name not in glyph_order, f"{empty_name} already exists in font"
     hmtx.metrics[empty_name] = (0, 0)
-    if "HVAR" in ttfont:
-        hvar = ttfont["HVAR"].table
-        if hvar.AdvWidthMap:
-            hvar.AdvWidthMap.mapping[empty_name] = NO_VARIATION_INDEX
-        if hvar.LsbMap:
-            hvar.LsbMap.mapping[empty_name] = NO_VARIATION_INDEX
-        if hvar.RsbMap:
-            hvar.RsbMap.mapping[empty_name] = NO_VARIATION_INDEX
+    if "vmtx" in ttfont:
+        ttfont["vmtx"].metrics[empty_name] = (0, 0)
+    _add_advance_maps(ttfont)
+    for tag, attrs in (
+        ("HVAR", ("AdvWidthMap", "LsbMap", "RsbMap")),
+        ("VVAR", ("AdvHeightMap", "TsbMap", "BsbMap", "VOrgMap")),
+    ):
+        if tag not in ttfont:
+            continue
+        for attr in attrs:
+            var_idx_map = getattr(ttfont[tag].table, attr)
+            if var_idx_map:
+                var_idx_map.mapping[empty_name] = NO_VARIATION_INDEX
 
     new_order = list(glyph_order)
     new_order.insert(1, empty_name)
@@ -797,8 +816,10 @@ def _add_empty_glyph_to_gid1(ttfont):
 
         top_dict = ttfont["CFF "].cff.topDictIndex[0]
         charstrings = top_dict.CharStrings
-        pen = T2CharStringPen(0, None)
-        empty_cs = pen.getCharString(private=getattr(top_dict, "Private", None))
+        # The width in a charstring is relative to nominalWidthX.
+        private = top_dict.Private
+        pen = T2CharStringPen(-private.nominalWidthX, None)
+        empty_cs = pen.getCharString(private=private)
         charstrings_items = [charstrings[g] for g in glyph_order]
         charstrings_items.insert(1, empty_cs)
         charstrings.charStringsIndex.items = charstrings_items

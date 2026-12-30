@@ -254,6 +254,15 @@ def test_fix_colr_v0_font(font_path):
     assert "SVG " not in font
 
 
+def reload_font(font):
+    import io
+
+    buf = io.BytesIO()
+    font.save(buf)
+    buf.seek(0)
+    return TTFont(buf)
+
+
 def _make_colr_v0_otf(include_space=True, gid1_empty=False):
     import io
     from fontTools.fontBuilder import FontBuilder
@@ -336,6 +345,65 @@ def test_fix_colr_v0_otf(include_space, expected_gid1):
     pen = AreaPen(glyph_set)
     glyph_set[glyph_order[1]].draw(pen)
     assert pen.value == 0
+
+
+def test_fix_colr_v0_otf_added_glyph_metrics():
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.basePen import NullPen
+    from gftools.fix import fix_colr_font
+
+    font = _make_colr_v0_otf(include_space=False)
+    font["CFF "].cff.topDictIndex[0].Private.nominalWidthX = 600
+    fb = FontBuilder(font=font)
+    fb.setupVerticalMetrics({g: (1000, 0) for g in font.getGlyphOrder()})
+    fb.setupVerticalHeader(ascent=500, descent=-500)
+
+    fix_colr_font(font)
+    reloaded = reload_font(font)
+
+    assert reloaded["hmtx"][".null"] == (0, 0)
+    assert reloaded["vmtx"][".null"] == (0, 0)
+    charstring = reloaded["CFF "].cff.topDictIndex[0].CharStrings[".null"]
+    charstring.draw(NullPen())
+    assert charstring.width == 0
+
+
+@pytest.mark.parametrize("has_empty_glyph", [True, False])
+def test_fix_colr_v0_keeps_variable_advances(has_empty_glyph):
+    from fontTools.colorLib.builder import buildCOLR, buildCPAL
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from gftools.fix import fix_colr_font
+
+    font = TTFont(os.path.join(TEST_DATA, "MavenPro[wght].ttf"))
+    # HVAR has no AdvWidthMap: the deltas are looked up by glyph ID
+    assert font["HVAR"].table.AdvWidthMap is None
+    font["COLR"] = buildCOLR({"A": [("A", 0)]}, version=0)
+    font["CPAL"] = buildCPAL([[(1.0, 0.0, 0.0, 1.0)]])
+
+    pen = TTGlyphPen(None)
+    pen.moveTo((0, 0))
+    pen.lineTo((100, 0))
+    pen.lineTo((100, 100))
+    pen.closePath()
+    outline = pen.glyph()
+    glyf = font["glyf"]
+    empty_glyphs = [g for g in glyf.keys() if glyf[g].numberOfContours == 0]
+    keep = empty_glyphs[-1] if has_empty_glyph else None
+    for name in empty_glyphs:
+        if name != keep:
+            glyf[name] = deepcopy(outline)
+            font["gvar"].variations[name] = []
+
+    def advances(font):
+        glyph_set = font.getGlyphSet(location={"wght": 900})
+        return {name: glyph_set[name].width for name in font.getGlyphOrder()}
+
+    expected = advances(font)
+    fix_colr_font(font)
+    result = advances(reload_font(font))
+    if not has_empty_glyph:
+        assert result.pop(".null") == 0
+    assert result == expected
 
 
 def test_fix_colr_v0_otf_already_empty_gid1():
