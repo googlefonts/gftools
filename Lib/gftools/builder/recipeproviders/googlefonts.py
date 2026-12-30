@@ -419,15 +419,16 @@ class GFBuilder(RecipeProviderBase):
     def build_a_variable(
         self, source: File, italic_ds: Italic = None, roman: bool = False
     ):
-        suffix = self.config.get("filenameSuffix", "")
-        if roman:
-            target = self._vf_filename(
-                source, suffix=suffix, italic_ds=italic_ds, roman=True
+        def filename(extension):
+            return self._vf_filename(
+                source,
+                suffix=self.config.get("filenameSuffix", ""),
+                extension=extension,
+                italic_ds=italic_ds,
+                roman=roman,
             )
-        else:
-            target = self._vf_filename(
-                source, suffix=suffix, italic_ds=italic_ds, roman=False
-            )
+
+        target = filename("ttf")
         steps = (
             [{"source": source.path}]
             + self._subset_steps(source, None)
@@ -454,7 +455,7 @@ class GFBuilder(RecipeProviderBase):
         steps += self._fix_step()
 
         self.recipe[target] = steps
-        self.build_a_webfont(target, self._vf_filename(source, extension="woff2"))
+        self.build_a_webfont(target, filename("woff2"))
         if self._do_smallcap(source):
             self.recipe[
                 self._vf_filename(source, italic_ds=italic_ds, roman=roman, suffix="SC")

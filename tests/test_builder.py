@@ -327,6 +327,27 @@ def _vf_names(recipe):
     return sorted(os.path.basename(target) for target in recipe if "variable" in target)
 
 
+@pytest.mark.parametrize("suffix", ["", "Alt"])
+def test_split_italic_webfonts_follow_variable_font_names(
+    tmp_path, monkeypatch, suffix
+):
+    shutil.copy(os.path.join(TEST_DIR, "split_italic", "TestFamily.glyphs"), tmp_path)
+    monkeypatch.chdir(tmp_path)
+    config = {
+        "sources": ["TestFamily.glyphs"],
+        "buildStatic": False,
+        "buildWebfont": True,
+        "splitItalic": True,
+        "filenameSuffix": suffix,
+    }
+    recipe = GFBuilder(config).recipe
+    webfonts = sorted(os.path.basename(t) for t in recipe if t.endswith(".woff2"))
+    assert webfonts == [
+        f"TestFamily{suffix}-Italic[wght].woff2",
+        f"TestFamily{suffix}[wght].woff2",
+    ]
+
+
 def test_glyphs3_hidden_axis_not_in_vf_filename(tmp_path, monkeypatch):
     # A hidden axis is left out of the axis tags in the VF file name.
     glyphs = tmp_path / "MyFont.glyphs"
